@@ -1,0 +1,1173 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>AI 饮食热量分析</title>
+    <!-- 引入 marked.js 解析大模型返回的 markdown 文本 -->
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <style>
+        * { box-sizing: border-box; }
+        body { 
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; 
+            margin: 0; 
+            padding: 20px 15px; 
+            /* 明媚的蓝紫渐变背景 */
+            background: linear-gradient(135deg, #4f46e5 0%, #a855f7 50%, #ec4899 100%);
+            background-attachment: fixed;
+            color: #333; 
+            line-height: 1.6; 
+            min-height: 100vh;
+        }
+        .container { 
+            max-width: 600px; 
+            margin: 0 auto; 
+            background: rgba(255, 255, 255, 0.95); 
+            border-radius: 16px; 
+            padding: 24px; 
+            box-shadow: 0 10px 25px rgba(0,0,0,0.1); 
+        }
+        h1 { 
+            text-align: center; 
+            font-size: 22px; 
+            color: #2c3e50; 
+            margin-top: 0; 
+            margin-bottom: 20px; 
+        }
+        
+        /* 上传区域样式 */
+        .upload-area { 
+            border: 2px dashed #cbd5e1; 
+            border-radius: 8px; 
+            padding: 40px 20px; 
+            text-align: center; 
+            cursor: pointer; 
+            position: relative; 
+            background-color: #f8fafc; 
+            transition: all 0.3s; 
+        }
+        .upload-area:hover { 
+            border-color: #3b82f6; 
+            background-color: #eff6ff; 
+        }
+        .upload-area input[type="file"] { 
+            position: absolute; 
+            top: 0; 
+            left: 0; 
+            width: 100%; 
+            height: 100%; 
+            opacity: 0; 
+            cursor: pointer; 
+        }
+        .upload-placeholder { 
+            color: #64748b; 
+            font-size: 15px; 
+        }
+        .upload-placeholder svg { 
+            width: 48px; 
+            height: 48px; 
+            margin-bottom: 10px; 
+            color: #94a3b8; 
+        }
+        
+        /* 预览区域样式 */
+        .preview-container { 
+            display: none; 
+            position: relative; 
+            margin-bottom: 20px; 
+            text-align: center; 
+        }
+        .image-wrapper {
+            position: relative;
+            display: inline-block;
+            max-width: 100%;
+        }
+        .image-wrapper img { 
+            display: block;
+            max-width: 100%; 
+            max-height: 400px; 
+            border-radius: 8px; 
+            box-shadow: 0 2px 8px rgba(0,0,0,0.1); 
+            object-fit: contain;
+            /* 确保图片相对定位，为绝对定位的标签提供基准 */
+            position: relative;
+            z-index: 1;
+        }
+
+        /* -------------------------------------
+           新的标签和引线样式 
+           ------------------------------------- */
+        /* SVG 画布，用于绘制引线，必须放在图片上方，标签下方 */
+        .lines-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            z-index: 2;
+        }
+
+        /* 原始坐标的小圆点标识 */
+        .target-dot {
+            position: absolute;
+            width: 6px;
+            height: 6px;
+            background-color: rgba(255, 255, 255, 0.9);
+            border: 1.5px solid;
+            border-radius: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 3;
+            pointer-events: none;
+        }
+
+        /* 独立的食物小标签样式（清晰度优先，高斯模糊浅色底 + 深色字） */
+        .food-tag {
+            position: absolute;
+            /* 浅色半透明背景配合强毛玻璃，既能看清黑字，又能透出底层颜色 */
+            background-color: rgba(255, 255, 255, 0.75);
+            backdrop-filter: blur(8px);
+            -webkit-backdrop-filter: blur(8px);
+            border-radius: 8px;
+            padding: 6px 10px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+            
+            /* 文字颜色改为深色，去除白边，保证极致清晰 */
+            color: #1e293b;
+            text-shadow: none;
+            -webkit-text-stroke: 0;
+                 
+            /* 将标签中心点对准坐标 */
+            transform: translate(-50%, -50%);
+            white-space: nowrap;
+            pointer-events: none; 
+            z-index: 10;
+            
+            /* 双行排版 */
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start; /* 左对齐更好看 */
+            justify-content: center;
+            line-height: 1.3;
+            
+            /* 左侧留出空间给健康状态指示条 */
+            border-left: 4px solid transparent;
+        }
+
+        .food-tag-name {
+            font-size: 13px;
+            font-weight: 800;
+        }
+        .food-tag-calories {
+            font-size: 11px;
+            font-weight: 500;
+            color: #475569;
+        }
+        
+        /* 健康状态改变左侧边框、圆点颜色，以及叠加非常轻微的底色 */
+        .health-healthy { border-left-color: #10b981; background-color: rgba(209, 250, 229, 0.85); } 
+        .health-warning { border-left-color: #f59e0b; background-color: rgba(254, 243, 199, 0.85); } 
+        .health-unhealthy { border-left-color: #ef4444; background-color: rgba(254, 226, 226, 0.85); }
+        
+        /* 针对圆点单独写一个颜色类 */
+        .dot-healthy { background-color: #10b981; border-color: #fff; }
+        .dot-warning { background-color: #f59e0b; border-color: #fff; }
+        .dot-unhealthy { background-color: #ef4444; border-color: #fff; }
+
+        .reupload-text { 
+            margin-top: 15px; 
+            font-size: 14px; 
+            color: #3b82f6; 
+            cursor: pointer; 
+        }
+        
+        /* 按钮和通用状态样式 */
+        .btn { 
+            display: block; 
+            width: 100%; 
+            padding: 14px; 
+            background-color: #3b82f6; 
+            color: white; 
+            border: none; 
+            border-radius: 8px; 
+            font-size: 16px; 
+            font-weight: bold; 
+            cursor: pointer; 
+            transition: background-color 0.3s; 
+            margin-bottom: 15px; 
+        }
+        .btn:disabled { 
+            background-color: #94a3b8; 
+            cursor: not-allowed; 
+        }
+        .btn-outline { 
+            background-color: transparent; 
+            border: 1px solid #3b82f6; 
+            color: #3b82f6; 
+        }
+        .error-msg { 
+            color: #ef4444; 
+            font-size: 14px; 
+            text-align: center; 
+            margin-bottom: 15px; 
+            display: none; 
+        }
+        
+        /* 加载动画样式 */
+        .loading { 
+            display: none; 
+            text-align: center; 
+            margin: 20px 0; 
+            color: #64748b; 
+            font-size: 15px; 
+        }
+        .spinner { 
+            display: inline-block; 
+            width: 20px; 
+            height: 20px; 
+            border: 3px solid rgba(59,130,246,0.3); 
+            border-radius: 50%; 
+            border-top-color: #3b82f6; 
+            animation: spin 1s ease-in-out infinite; 
+            vertical-align: middle; 
+            margin-right: 8px; 
+        }
+        @keyframes spin { 
+            to { transform: rotate(360deg); } 
+        }
+        
+        /* 结果展示区样式 */
+        .result-area { 
+            display: none; 
+            margin-top: 20px; 
+            padding-top: 20px; 
+            border-top: 1px solid #e2e8f0; 
+        }
+        .result-title { 
+            font-size: 18px; 
+            font-weight: bold; 
+            color: #1e293b; 
+            margin-bottom: 15px; 
+            display: flex; 
+            align-items: center; 
+        }
+        .result-title::before { 
+            content: ""; 
+            display: inline-block; 
+            width: 4px; 
+            height: 18px; 
+            background-color: #3b82f6; 
+            margin-right: 8px; 
+            border-radius: 2px; 
+        }
+        .result-content { 
+            font-size: 15px; 
+            color: #334155; 
+        }
+        /* 卡片化 UI 样式 */
+        .ui-section {
+            background-color: #f8f9fe; /* 好看的浅紫蓝色底色 */
+            border-radius: 12px;
+            padding: 16px;
+            margin-bottom: 16px;
+        }
+        .ui-section-title {
+            font-size: 16px;
+            font-weight: bold;
+            color: #1e293b;
+            margin-bottom: 12px;
+            display: flex;
+            align-items: center;
+        }
+        .ui-section-title i { margin-right: 8px; font-style: normal; font-size: 18px; }
+        
+        .ui-card {
+            background-color: #ffffff;
+            border-radius: 8px;
+            padding: 12px 16px;
+            margin-bottom: 10px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.02);
+            position: relative;
+            overflow: hidden;
+        }
+        .ui-card:last-child { margin-bottom: 0; }
+        
+        /* 左侧彩色边线 */
+        .ui-card::before {
+            content: '';
+            position: absolute;
+            left: 0;
+            top: 0;
+            bottom: 0;
+            width: 4px;
+            background-color: #cbd5e1;
+        }
+        .ui-card.border-blue::before { background-color: #3b82f6; }
+        .ui-card.border-green::before { background-color: #10b981; }
+        .ui-card.border-yellow::before { background-color: #f59e0b; }
+        .ui-card.border-red::before { background-color: #ef4444; }
+        .ui-card.border-purple::before { background-color: #8b5cf6; }
+
+        .ui-card-title {
+            font-size: 14px;
+            font-weight: bold;
+            color: #334155;
+            margin-bottom: 6px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+        .ui-card-content {
+            font-size: 13px;
+            color: #64748b;
+            line-height: 1.6;
+        }
+        
+        /* 重点标注胶囊 */
+        .ui-pill {
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 12px;
+            font-size: 12px;
+            font-weight: 500;
+        }
+        /* 按钮排版和编辑页样式 */
+        .btn-group {
+            display: flex;
+            gap: 12px;
+            margin-top: 20px;
+        }
+        .btn-group .btn {
+            margin-bottom: 0;
+            flex: 1;
+        }
+        
+        /* 编辑页样式 */
+        .edit-area {
+            display: none;
+            margin-top: 20px;
+            padding-top: 20px;
+            border-top: 1px solid #e2e8f0;
+        }
+
+        /* 个人信息表单样式 */
+        .info-form {
+            background-color: #f8f9fe;
+            border-radius: 12px;
+            padding: 16px;
+            margin-top: 20px;
+            margin-bottom: 20px;
+        }
+        .info-title {
+            font-size: 15px;
+            font-weight: bold;
+            color: #1e293b;
+            margin-bottom: 12px;
+        }
+        .info-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px;
+        }
+        .info-item {
+            display: flex;
+            flex-direction: column;
+        }
+        .info-item label {
+            font-size: 13px;
+            color: #475569;
+            margin-bottom: 4px;
+        }
+        .info-item select {
+            padding: 8px 12px;
+            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            font-size: 14px;
+            outline: none;
+            background-color: #fff;
+            color: #334155;
+            transition: border-color 0.3s;
+        }
+        .info-item select:focus {
+            border-color: #a855f7;
+        }
+        .info-item.full-width {
+            grid-column: span 2;
+        }
+
+        .edit-title {
+            font-size: 16px;
+            font-weight: bold;
+            color: #1e293b;
+            margin-bottom: 12px;
+        }
+        .edit-list {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            margin-bottom: 20px;
+        }
+        .edit-item {
+            display: flex;
+            align-items: center;
+        }
+        .edit-item input {
+            flex: 1;
+            padding: 10px 12px;
+            border: 1px solid #cbd5e1;
+            border-radius: 8px;
+            font-size: 14px;
+            outline: none;
+            transition: border-color 0.3s;
+        }
+        .edit-item input:focus {
+            border-color: #a855f7;
+            box-shadow: 0 0 0 2px rgba(168, 85, 247, 0.2);
+        }
+        .edit-item-remove {
+            color: #ef4444;
+            cursor: pointer;
+            padding: 10px;
+            font-size: 18px;
+            margin-left: 5px;
+        }
+        .add-food-btn {
+            color: #a855f7;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 500;
+            display: inline-flex;
+            align-items: center;
+            margin-bottom: 20px;
+        }
+        .add-food-btn i { margin-right: 4px; }
+
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🍽️ AI 饮食热量分析</h1>
+        
+        <!-- 图片上传区域 -->
+        <div class="upload-area" id="uploadArea">
+            <input type="file" id="fileInput" accept="image/*" capture="environment">
+            <div class="upload-placeholder">
+                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"></path>
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"></path>
+                </svg>
+                <p>点击拍照或上传食物图片</p>
+            </div>
+        </div>
+        
+        <!-- 图片预览区域 -->
+        <div class="preview-container" id="previewContainer">
+            <div class="image-wrapper" id="imageWrapper">
+                <img id="imagePreview" src="" alt="食物预览">
+                <!-- 透明注释框将由 JS 动态插入到这里 -->
+                <svg class="lines-canvas" id="linesCanvas"></svg>
+            </div>
+            <div class="reupload-text" id="reuploadBtn">重新选择图片</div>
+        </div>
+        
+        <!-- 错误提示 -->
+        <div class="error-msg" id="errorMsg"></div>
+
+        <!-- 个人信息表单 (第一页显示) -->
+        <div class="info-form" id="infoFormArea">
+            <div class="info-title">为了更准确的分析，请提供您的信息：</div>
+            <div class="info-grid">
+                <div class="info-item">
+                    <label>性别</label>
+                    <select id="userGender">
+                        <option value="male">男</option>
+                        <option value="female">女</option>
+                    </select>
+                </div>
+                <div class="info-item">
+                    <label>年龄段</label>
+                    <select id="userAge">
+                        <option value="20">18-25岁</option>
+                        <option value="30" selected>26-35岁</option>
+                        <option value="40">36-45岁</option>
+                        <option value="50">46-55岁</option>
+                        <option value="60">55岁以上</option>
+                    </select>
+                </div>
+                <div class="info-item">
+                    <label>身高 (cm)</label>
+                    <select id="userHeight">
+                        <!-- JS 动态填充 140-200 -->
+                    </select>
+                </div>
+                <div class="info-item">
+                    <label>体重 (kg)</label>
+                    <select id="userWeight">
+                        <!-- JS 动态填充 40-120 -->
+                    </select>
+                </div>
+                <div class="info-item full-width">
+                    <label>当前餐次</label>
+                    <select id="mealType">
+                        <option value="breakfast">早餐 (目标热量占比 30%)</option>
+                        <option value="lunch" selected>午餐 (目标热量占比 40%)</option>
+                        <option value="dinner">晚餐 (目标热量占比 30%)</option>
+                    </select>
+                </div>
+            </div>
+        </div>
+        
+        <!-- 核心操作按钮 -->
+        <button class="btn" id="analyzeBtn" disabled>开始分析</button>
+        
+        <!-- 加载中提示 -->
+        <div class="loading" id="loadingState">
+            <div class="spinner"></div>
+            <span>AI 正在努力分析您的美食...</span>
+        </div>
+        
+        <!-- 分析结果展示 (一级页面) -->
+        <div class="result-area" id="resultArea">
+            <div class="result-title">分析结果</div>
+            <div class="result-content" id="resultContent"></div>
+            <div class="btn-group">
+                <button class="btn btn-outline" id="nextMealBtn">分析下一餐</button>
+                <button class="btn" id="modifyBtn">修改识别结果</button>
+            </div>
+        </div>
+
+        <!-- 修改识别结果 (二级页面) -->
+        <div class="edit-area" id="editArea">
+            <div class="edit-title">确认或修改识别出的食物</div>
+            <div class="edit-list" id="editList">
+                <!-- 动态渲染输入框 -->
+            </div>
+            <div class="add-food-btn" id="addFoodBtn"><i>+</i> 添加未识别出的食物</div>
+            <div class="btn-group">
+                <button class="btn btn-outline" id="cancelEditBtn">取消</button>
+                <button class="btn" id="confirmEditBtn">确认并重新分析</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        /** 
+         * =========================================
+         * 用户提供的 API 配置信息（直接嵌入）
+         * =========================================
+         */
+        const API_KEY = "eb622309-027f-4354-99a9-79ad1d15d2d8";
+        // 注意：标准的大模型对话接口通常需要加上 /chat/completions 路径
+        const API_URL = "https://ark.cn-beijing.volces.com/api/v3/chat/completions";
+        const MODEL_ID = "ep-20260323165520-w427p";
+        
+        // DOM 元素引用
+        const fileInput = document.getElementById('fileInput');
+        const uploadArea = document.getElementById('uploadArea');
+        const previewContainer = document.getElementById('previewContainer');
+        const imagePreview = document.getElementById('imagePreview');
+        const reuploadBtn = document.getElementById('reuploadBtn');
+        const analyzeBtn = document.getElementById('analyzeBtn');
+        const loadingState = document.getElementById('loadingState');
+        const resultArea = document.getElementById('resultArea');
+        const resultContent = document.getElementById('resultContent');
+        const nextMealBtn = document.getElementById('nextMealBtn');
+        const modifyBtn = document.getElementById('modifyBtn');
+        const errorMsg = document.getElementById('errorMsg');
+        
+        // 个人信息表单 DOM
+        const infoFormArea = document.getElementById('infoFormArea');
+        const userGender = document.getElementById('userGender');
+        const userAge = document.getElementById('userAge');
+        const userHeight = document.getElementById('userHeight');
+        const userWeight = document.getElementById('userWeight');
+        const mealType = document.getElementById('mealType');
+
+        // 二级编辑页面 DOM
+        const editArea = document.getElementById('editArea');
+        const editList = document.getElementById('editList');
+        const addFoodBtn = document.getElementById('addFoodBtn');
+        const cancelEditBtn = document.getElementById('cancelEditBtn');
+        const confirmEditBtn = document.getElementById('confirmEditBtn');
+        
+        // 全局状态
+        let currentBase64Image = null;
+        let currentRecognizedFoods = []; // 保存当前 AI 识别出的食物名称列表
+
+        // 初始化下拉选项
+        function initFormOptions() {
+            // 身高 140-200, 默认 170
+            for (let i = 140; i <= 200; i++) {
+                const opt = document.createElement('option');
+                opt.value = i;
+                opt.text = `${i} cm`;
+                if (i === 170) opt.selected = true;
+                userHeight.appendChild(opt);
+            }
+            // 体重 40-120, 默认 60
+            for (let i = 40; i <= 120; i++) {
+                const opt = document.createElement('option');
+                opt.value = i;
+                opt.text = `${i} kg`;
+                if (i === 60) opt.selected = true;
+                userWeight.appendChild(opt);
+            }
+        }
+        initFormOptions();
+
+        // 1. 处理图片选择与预览
+        fileInput.addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+            
+            // 校验是否为图片
+            if (!file.type.startsWith('image/')) {
+                showError('请上传有效的图片文件');
+                return;
+            }
+            
+            hideError();
+            
+            // 压缩图片并转为 Base64，避免请求体过大导致报错
+            compressImage(file, function(base64) {
+                currentBase64Image = base64;
+                imagePreview.src = base64;
+                
+                // 切换 UI 状态至预览
+                uploadArea.style.display = 'none';
+                previewContainer.style.display = 'block';
+                analyzeBtn.disabled = false;
+            });
+        });
+
+        // 重新选择图片
+        reuploadBtn.addEventListener('click', function() {
+            fileInput.click();
+        });
+
+        // 重新分析下一餐（重置状态）
+        nextMealBtn.addEventListener('click', function() {
+            resetUI();
+        });
+
+        // 计算基础代谢与目标热量
+        function calculateTargetCalories() {
+            const gender = userGender.value;
+            const age = parseInt(userAge.value);
+            const height = parseInt(userHeight.value);
+            const weight = parseInt(userWeight.value);
+            const meal = mealType.value;
+            
+            // Mifflin-St Jeor 公式计算 BMR
+            // 男性: BMR = 10 * 体重(kg) + 6.25 * 身高(cm) - 5 * 年龄(y) + 5
+            // 女性: BMR = 10 * 体重(kg) + 6.25 * 身高(cm) - 5 * 年龄(y) - 161
+            let bmr = 10 * weight + 6.25 * height - 5 * age;
+            if (gender === 'male') {
+                bmr += 5;
+            } else {
+                bmr -= 161;
+            }
+            
+            // 每日总消耗 TDEE (活动系数按 1.45 估算)
+            const tdee = bmr * 1.45;
+            
+            // 计算当餐目标热量 (早午晚 3:4:3)
+            let mealRatio = 0.3;
+            let mealName = "早餐";
+            if (meal === 'lunch') { mealRatio = 0.4; mealName = "午餐"; }
+            else if (meal === 'dinner') { mealRatio = 0.3; mealName = "晚餐"; }
+            
+            const targetCalories = Math.round(tdee * mealRatio);
+            return { mealName, targetCalories, tdee: Math.round(tdee) };
+        }
+
+        // 2. 发起 AI 分析请求
+        async function doAnalyze(customFoods = null) {
+            if (!currentBase64Image) return;
+            
+            // 计算当前用户目标
+            const userTarget = calculateTargetCalories();
+            
+            // 切换 UI 状态至加载中
+            analyzeBtn.style.display = 'none';
+            infoFormArea.style.display = 'none';
+            resultArea.style.display = 'none';
+            editArea.style.display = 'none';
+            loadingState.style.display = 'block';
+            hideError();
+            
+            try {
+                // 调用封装好的大模型请求方法
+                const resultText = await callDoubaoAPI(currentBase64Image, customFoods, userTarget);
+                
+                // 尝试从返回内容中提取并解析 JSON
+                let jsonStr = resultText;
+                const jsonMatch = resultText.match(/```json\n([\s\S]*?)\n```/);
+                if (jsonMatch) {
+                    jsonStr = jsonMatch[1];
+                } else {
+                    const start = resultText.indexOf('{');
+                    const end = resultText.lastIndexOf('}');
+                    if (start !== -1 && end !== -1) {
+                        jsonStr = resultText.substring(start, end + 1);
+                    }
+                }
+                
+                const data = JSON.parse(jsonStr);
+
+                // 保存当前识别出的食物清单
+                currentRecognizedFoods = (data.foods || []).map(f => f.name);
+
+                // 渲染图片上的透明悬浮框
+                renderImageOverlay(data.foods || []);
+                
+                // 渲染底部的分析结果 (全新卡片 UI)
+                let html = '';
+                
+                // 1. 热量板块
+                html += `
+                <div class="ui-section">
+                    <div class="ui-section-title"><i>🔥</i> 当餐总热量</div>
+                    <div class="ui-card border-red">
+                        <div class="ui-card-content" style="font-size: 16px; font-weight: bold; color: #ef4444;">${data.total_calories || '未知'}</div>
+                    </div>
+                </div>`;
+
+                // 2. 营养素板块
+                let nutHtml = '';
+                if (data.nutrients && data.nutrients.length > 0) {
+                    data.nutrients.forEach(nut => {
+                        let pillClass = 'normal';
+                        if (nut.evaluation.includes('高') || nut.evaluation.includes('超')) pillClass = 'high';
+                        else if (nut.evaluation.includes('低') || nut.evaluation.includes('少')) pillClass = 'low';
+                        
+                        let borderColor = 'border-blue';
+                        if (nut.name.includes('碳水')) borderColor = 'border-yellow';
+                        if (nut.name.includes('脂肪')) borderColor = 'border-red';
+                        if (nut.name.includes('蛋白')) borderColor = 'border-green';
+
+                        nutHtml += `
+                        <div class="ui-card ${borderColor}">
+                            <div class="ui-card-title">${nut.name} <span class="ui-pill ${pillClass}">${nut.evaluation}</span></div>
+                            <div class="ui-card-content">${nut.details}</div>
+                        </div>`;
+                    });
+                }
+                html += `
+                <div class="ui-section">
+                    <div class="ui-section-title"><i>⚖️</i> 三大营养素分析</div>
+                    ${nutHtml}
+                </div>`;
+
+                // 3. 建议板块
+                let advHtml = '';
+                if (data.advice && data.advice.length > 0) {
+                    data.advice.forEach((adv, idx) => {
+                        const colors = ['border-purple', 'border-blue', 'border-green', 'border-yellow', 'border-red'];
+                        const color = colors[idx % colors.length];
+                        advHtml += `
+                        <div class="ui-card ${color}">
+                            <div class="ui-card-content" style="color: #334155; font-weight: 500;">${adv}</div>
+                        </div>`;
+                    });
+                }
+                html += `
+                <div class="ui-section">
+                    <div class="ui-section-title"><i>💡</i> 饮食建议</div>
+                    ${advHtml}
+                </div>`;
+
+                // 注入 HTML
+                resultContent.innerHTML = html;
+                
+                // 切换 UI 状态至展示结果
+                loadingState.style.display = 'none';
+                resultArea.style.display = 'block';
+            } catch (error) {
+                console.error('API Error:', error);
+                showError('分析失败：' + (error.message || '网络请求错误，请重试'));
+                
+                // 恢复分析按钮
+                analyzeBtn.style.display = 'block';
+                loadingState.style.display = 'none';
+            }
+        }
+
+        analyzeBtn.addEventListener('click', () => doAnalyze());
+
+        // ==========================================
+        // 二级页面：修改识别结果逻辑
+        // ==========================================
+        
+        // 点击“修改识别结果”按钮，进入编辑态
+        modifyBtn.addEventListener('click', function() {
+            resultArea.style.display = 'none';
+            editArea.style.display = 'block';
+            renderEditList();
+        });
+        
+        // 取消编辑，返回结果页
+        cancelEditBtn.addEventListener('click', function() {
+            editArea.style.display = 'none';
+            resultArea.style.display = 'block';
+        });
+        
+        // 渲染编辑列表
+        function renderEditList() {
+            editList.innerHTML = '';
+            currentRecognizedFoods.forEach((foodName, index) => {
+                addEditItem(foodName);
+            });
+            // 至少保证有一个空输入框
+            if (currentRecognizedFoods.length === 0) {
+                addEditItem('');
+            }
+        }
+        
+        // 添加一个编辑项
+        function addEditItem(value = '') {
+            const item = document.createElement('div');
+            item.className = 'edit-item';
+            item.innerHTML = `
+                <input type="text" value="${value}" placeholder="请输入食物名称，如：红烧肉">
+                <div class="edit-item-remove" title="移除">×</div>
+            `;
+            
+            // 绑定移除事件
+            item.querySelector('.edit-item-remove').addEventListener('click', function() {
+                if (editList.children.length > 1) {
+                    item.remove();
+                } else {
+                    item.querySelector('input').value = ''; // 剩最后一个只清空不移除
+                }
+            });
+            
+            editList.appendChild(item);
+        }
+        
+        // 点击添加新食物
+        addFoodBtn.addEventListener('click', () => {
+            addEditItem('');
+        });
+        
+        // 确认修改并重新分析
+        confirmEditBtn.addEventListener('click', function() {
+            // 收集所有有效的输入值
+            const inputs = editList.querySelectorAll('input');
+            const newFoods = [];
+            inputs.forEach(input => {
+                const val = input.value.trim();
+                if (val) newFoods.push(val);
+            });
+            
+            if (newFoods.length === 0) {
+                showError("请至少保留或输入一种食物");
+                return;
+            }
+            
+            // 带着新列表重新请求
+            doAnalyze(newFoods);
+        });
+
+        /**
+         * 核心逻辑：调用豆包大模型 API
+         */
+        async function callDoubaoAPI(base64Image, customFoods = null, userTarget = null) {
+            let userPrompt = "请帮我分析这份餐食。注意：用户饮食场景默认为食堂或外卖，不要给出自己动手做菜的建议，直接告诉我下一顿应该点什么、吃什么。请给出详细、丰富的分析和建议。";
+            
+            // 加入用户身体与目标信息
+            if (userTarget) {
+                userPrompt += `\n【当前用户画像与目标】
+- 当前餐次：${userTarget.mealName}
+- 每日总目标热量：约 ${userTarget.tdee} kcal
+- 本餐目标热量上限：约 ${userTarget.targetCalories} kcal
+请你在分析中明确指出当前这顿饭的热量是否超标，并且结合“${userTarget.mealName}”的特性（如早餐需高蛋白、晚餐少碳水等）来深度评价三大营养素是否合理。`;
+            }
+
+            // 如果用户手动修改了食物列表，加入到 prompt 中
+            if (customFoods && customFoods.length > 0) {
+                userPrompt += `\n\n【用户修正的食物清单】\n我已经确认图片中的食物主要包含以下这些：[${customFoods.join('、')}]。请严格基于这个列表进行热量计算和营养分析。`;
+            }
+
+            // 构造多模态 (视觉) 模型请求体
+            const payload = {
+                model: MODEL_ID,
+                messages: [
+                    {
+                        role: "system",
+                        content: `你是一个专业的健康饮食营养师。请分析用户上传的食物图片，并严格以 JSON 格式输出结果，不要包含任何多余的解释文字。JSON 结构如下：
+{
+  "foods": [
+    {
+      "name": "食物名称",
+      "calories": "预估热量(如 150 kcal)",
+      "weight": "估算克数(如 100g)",
+      "health_status": "healthy", // 可选值: healthy(健康), warning(警惕), unhealthy(不健康)。判定标准：healthy(未超标且为通俗意义上的健康食物如清炒时蔬), warning(部分营养素略高或处于边界), unhealthy(该餐营养超标或通俗意义上的不健康食物如炸鸡)
+      "position": {
+        "x": 0.5, // 食物在图片中的相对横坐标位置 (0.0 到 1.0 之间，0.0 为最左侧，1.0 为最右侧)
+        "y": 0.5  // 食物在图片中的相对纵坐标位置 (0.0 到 1.0 之间，0.0 为最顶部，1.0 为最底部)
+      }
+    }
+  ],
+  "total_calories": "当餐总热量估算及超标判断(如：约 650 kcal。对比本餐目标热量属于超标/合理)",
+  "nutrients": [
+    {
+      "name": "碳水化合物",
+      "evaluation": "偏高 / 合理 / 偏低",
+      "details": "详细的分析与说明文字，必须结合当前是早/午/晚餐的特性来评价..."
+    },
+    {
+      "name": "蛋白质",
+      "evaluation": "偏高 / 合理 / 偏低",
+      "details": "详细的分析与说明文字，必须结合当前是早/午/晚餐的特性来评价..."
+    },
+    {
+      "name": "脂肪",
+      "evaluation": "偏高 / 合理 / 偏低",
+      "details": "详细的分析与说明文字，必须结合当前是早/午/晚餐的特性来评价..."
+    }
+  ],
+  "advice": [
+    "这里是一条关于整体营养摄入及是否超标的深度评价...",
+    "这里是一条基于食堂/外卖场景的下一餐具体点餐建议(不要提自己做饭的做法)...",
+    "这里是关于日常饮食习惯的改善建议..."
+  ]
+}`
+                    },
+                    {
+                        role: "user",
+                        content: [
+                            { 
+                                type: "text", 
+                                text: userPrompt 
+                            },
+                            { 
+                                type: "image_url", 
+                                image_url: { 
+                                    // 传入图片的 base64 编码数据
+                                    url: base64Image 
+                                } 
+                            }
+                        ]
+                    }
+                ]
+            };
+
+            const response = await fetch(API_URL, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${API_KEY}`
+                },
+                body: JSON.stringify(payload)
+            });
+            
+            if (!response.ok) {
+                const errorData = await response.json().catch(() => ({}));
+                throw new Error(errorData.error?.message || `HTTP 错误状态码: ${response.status}`);
+            }
+            
+            const data = await response.json();
+            return data.choices[0].message.content;
+        }
+
+        /**
+         * 渲染图片上的透明悬浮小框 (打标签) 及防遮挡引线逻辑
+         */
+        function renderImageOverlay(foods) {
+            const imageWrapper = document.getElementById('imageWrapper');
+            const linesCanvas = document.getElementById('linesCanvas');
+            
+            // 清理旧的标签、圆点和引线
+            const existingTags = imageWrapper.querySelectorAll('.food-tag');
+            existingTags.forEach(tag => tag.remove());
+            const existingDots = imageWrapper.querySelectorAll('.target-dot');
+            existingDots.forEach(dot => dot.remove());
+            linesCanvas.innerHTML = '';
+
+            if (!foods || foods.length === 0) return;
+
+            // 获取图片容器的实际尺寸
+            const wrapperWidth = imageWrapper.offsetWidth;
+            const wrapperHeight = imageWrapper.offsetHeight;
+            
+            const renderedBoxes = [];
+
+            foods.forEach((food, index) => {
+                // 如果模型没有返回坐标，默认放在中间，并稍微错开
+                let posX = (food.position && food.position.x !== undefined) ? food.position.x : (Math.random() * 0.4 + 0.3);
+                let posY = (food.position && food.position.y !== undefined) ? food.position.y : (Math.random() * 0.4 + 0.3);
+                
+                // 限制初始坐标在合理范围内
+                posX = Math.max(0.1, Math.min(0.9, posX));
+                posY = Math.max(0.1, Math.min(0.9, posY));
+                
+                const targetX = posX * wrapperWidth;
+                const targetY = posY * wrapperHeight;
+                const colorClass = `health-${food.health_status || 'warning'}`;
+
+                // 1. 绘制目标位置的小圆点
+                const dot = document.createElement('div');
+                const dotClass = `dot-${food.health_status || 'warning'}`;
+                dot.className = `target-dot ${dotClass}`;
+                dot.style.left = `${posX * 100}%`;
+                dot.style.top = `${posY * 100}%`;
+                imageWrapper.appendChild(dot);
+
+                // 2. 创建文字标签
+                const tag = document.createElement('div');
+                tag.className = `food-tag ${colorClass}`;
+                
+                // 组装双行文字: 名称 \n 热量 + 重量
+                const weightStr = food.weight ? ` / ${food.weight}` : '';
+                tag.innerHTML = `
+                    <span class="food-tag-name">${food.name}</span>
+                    <span class="food-tag-calories">${food.calories}${weightStr}</span>
+                `;
+                
+                // 先隐藏标签，插入DOM以获取实际尺寸
+                tag.style.visibility = 'hidden';
+                imageWrapper.appendChild(tag);
+                
+                const tagWidth = tag.offsetWidth;
+                const tagHeight = tag.offsetHeight;
+                
+                // 3. 防重叠碰撞检测与位置计算
+                let finalX = targetX;
+                let finalY = targetY;
+                let isColliding = true;
+                let angle = index * (Math.PI * 2 / foods.length); // 初始分散角度
+                let radius = 0;
+                const step = 10; // 半径步长
+                
+                // 简单的螺旋扩散寻找空位
+                while (isColliding && radius < Math.max(wrapperWidth, wrapperHeight)) {
+                    isColliding = false;
+                    
+                    // 定义当前盒子的边界
+                    const currentBox = {
+                        left: finalX - tagWidth / 2,
+                        right: finalX + tagWidth / 2,
+                        top: finalY - tagHeight / 2,
+                        bottom: finalY + tagHeight / 2
+                    };
+                    
+                    // 检查是否超出图片边界（如果超出，允许在图片外围展示）
+                    // 但为了美观，尽量不要偏离太远
+                    
+                    // 检查与已渲染盒子的碰撞
+                    for (const box of renderedBoxes) {
+                        if (!(currentBox.left > box.right + 5 || 
+                              currentBox.right < box.left - 5 || 
+                              currentBox.top > box.bottom + 5 || 
+                              currentBox.bottom < box.top - 5)) {
+                            isColliding = true;
+                            break;
+                        }
+                    }
+                    
+                    if (isColliding) {
+                        radius += step;
+                        angle += 0.5; // 旋转一点角度
+                        finalX = targetX + Math.cos(angle) * radius;
+                        finalY = targetY + Math.sin(angle) * radius;
+                    }
+                }
+                
+                // 记录最终占据的空间
+                renderedBoxes.push({
+                    left: finalX - tagWidth / 2,
+                    right: finalX + tagWidth / 2,
+                    top: finalY - tagHeight / 2,
+                    bottom: finalY + tagHeight / 2
+                });
+                
+                // 4. 定位标签并显示
+                tag.style.left = `${finalX}px`;
+                tag.style.top = `${finalY}px`;
+                tag.style.visibility = 'visible';
+                
+                // 5. 如果位置发生了偏移，绘制引线
+                if (Math.abs(finalX - targetX) > 5 || Math.abs(finalY - targetY) > 5) {
+                    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+                    line.setAttribute('x1', targetX);
+                    line.setAttribute('y1', targetY);
+                    line.setAttribute('x2', finalX);
+                    line.setAttribute('y2', finalY);
+                    
+                    // 根据健康状态设置引线颜色
+                    let strokeColor = '#ca8a04';
+                    if (food.health_status === 'healthy') strokeColor = '#16a34a';
+                    else if (food.health_status === 'unhealthy') strokeColor = '#dc2626';
+                    
+                    line.setAttribute('stroke', strokeColor);
+                    line.setAttribute('stroke-width', '1.5');
+                    line.setAttribute('stroke-dasharray', '3,3'); // 虚线效果
+                    line.setAttribute('opacity', '0.7');
+                    
+                    linesCanvas.appendChild(line);
+                }
+            });
+        }
+
+        /**
+         * 辅助工具：前端图片压缩，控制图片大小在合理范围内
+         */
+        function compressImage(file, callback) {
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                const img = new Image();
+                img.onload = function() {
+                    const canvas = document.createElement('canvas');
+                    let width = img.width;
+                    let height = img.height;
+                    
+                    // 限制最大宽度或高度为 800px 以适应 API 要求
+                    const MAX_SIZE = 800; 
+                    
+                    if (width > height && width > MAX_SIZE) {
+                        height *= MAX_SIZE / width;
+                        width = MAX_SIZE;
+                    } else if (height > MAX_SIZE) {
+                        width *= MAX_SIZE / height;
+                        height = MAX_SIZE;
+                    }
+                    
+                    canvas.width = width;
+                    canvas.height = height;
+                    
+                    const ctx = canvas.getContext('2d');
+                    ctx.drawImage(img, 0, 0, width, height);
+                    
+                    // 转换为 base64 格式的 JPEG，压缩质量为 0.8
+                    const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+                    callback(dataUrl);
+                };
+                img.src = e.target.result;
+            };
+            reader.readAsDataURL(file);
+        }
+
+        // UI 辅助方法
+        function showError(msg) {
+            errorMsg.textContent = msg;
+            errorMsg.style.display = 'block';
+        }
+        function hideError() {
+            errorMsg.style.display = 'none';
+        }
+        function resetUI() {
+            fileInput.value = '';
+            currentBase64Image = null;
+            uploadArea.style.display = 'block';
+            infoFormArea.style.display = 'block';
+            previewContainer.style.display = 'none';
+            resultArea.style.display = 'none';
+            editArea.style.display = 'none';
+            analyzeBtn.style.display = 'block';
+            analyzeBtn.disabled = true;
+            hideError();
+        }
+    </script>
+</body>
+</html>
